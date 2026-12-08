@@ -45,6 +45,7 @@ final class PreferencesStore {
         static let musicOpsConfig = "opamp_musicops_config"
         static let preferVinylMode = "opamp_prefer_vinyl_mode"
         static let playbackRate = "opamp_playback_rate"
+        static let preloadPlexTrackBeforePlayback = "opamp_preload_plex_track_before_playback"
     }
 
     // MARK: - Primitive Helpers

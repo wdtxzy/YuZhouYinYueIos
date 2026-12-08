@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject private var biliService: BilibiliService
     @EnvironmentObject private var absService: AudiobookshelfService
     @EnvironmentObject private var musicOps: MusicOpsService
+    @AppStorage(PreferencesStore.Key.preloadPlexTrackBeforePlayback) private var preloadPlexTrack = false
 
     @State private var filterLive: Bool = PreferencesStore.shared.bool(forKey: PreferencesStore.Key.filterLive, defaultValue: true)
     @State private var filterCover: Bool = PreferencesStore.shared.bool(forKey: PreferencesStore.Key.filterCover, defaultValue: false)
@@ -83,6 +84,14 @@ struct SettingsView: View {
                     } label: {
                         Label("跨设备同步", systemImage: "arrow.triangle.2.circlepath")
                     }
+                }
+
+                Section {
+                    Toggle("Plex 缓存整首再播放", isOn: $preloadPlexTrack)
+                } header: {
+                    Text("播放缓冲")
+                } footer: {
+                    Text("播放 Plex 直放歌曲前，先临时缓存整首原音质音频。弱网时开播会更慢。")
                 }
 
                 // 2. Track Version Filter (LIVE / Cover / Custom Keywords — 1:1 parity with HarmonyOS)

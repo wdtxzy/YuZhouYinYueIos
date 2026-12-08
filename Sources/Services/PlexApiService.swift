@@ -298,18 +298,21 @@ final class PlexApiService {
 
     // MARK: - Core JSON Request
 
-    private func requestJson(path: String, allowAutoHeal: Bool = true) async throws -> [String: Any] {
-        guard isConfigured else {
+    private func requestJson(path: String, allowAutoHeal: Bool = true, method: String = "GET", server: PlexServerConfig? = nil) async throws -> [String: Any] {
+        let target = server ?? config
+        let canAutoHeal = allowAutoHeal && server == nil && method == "GET"
+        guard target.isConfigured else {
             throw PlexError.notConfigured
         }
-        let base = Self.normalizeServerUrl(config.serverUrl)
-        let fullUrlStr = appendTokenQuery("\(base)\(path)", token: config.token)
+        let base = Self.normalizeServerUrl(target.serverUrl)
+        let fullUrlStr = appendTokenQuery("\(base)\(path)", token: target.token)
         guard let url = URL(string: fullUrlStr) else {
             throw PlexError.invalidURL
         }
         var request = URLRequest(url: url)
+        request.httpMethod = method
         request.timeoutInterval = 12
-        for (k, v) in defaultHeaders() {
+        for (k, v) in defaultHeaders(token: target.token) {
             request.setValue(v, forHTTPHeaderField: k)
         }
         do {
@@ -318,7 +321,7 @@ final class PlexApiService {
                 throw PlexError.network("无效响应")
             }
             if http.statusCode == 401 {
-                if allowAutoHeal && !config.authToken.isEmpty {
+                if canAutoHeal && !config.authToken.isEmpty {
                     let healed = await reconnectAndHeal(forceCloudRefresh: true)
                     if !healed.isEmpty {
                         return try await requestJson(path: path, allowAutoHeal: false)
@@ -331,7 +334,7 @@ final class PlexApiService {
             }
             return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         } catch {
-            if !Task.isCancelled && allowAutoHeal && Date().timeIntervalSince(lastFailedHealAt) > 12 {
+            if !Task.isCancelled && canAutoHeal && Date().timeIntervalSince(lastFailedHealAt) > 12 {
                 let healed = await reconnectAndHeal(forceCloudRefresh: false)
                 if !healed.isEmpty {
                     return try await requestJson(path: path, allowAutoHeal: false)
@@ -415,28 +418,50 @@ final class PlexApiService {
     }
 
     func fetchPlaylists() async throws -> [PlexPlaylist] {
-        let json = try await requestJson(path: "/playlists?playlistType=audio")
-        let container = json["MediaContainer"] as? [String: Any]
-        let items = container?["Metadata"] as? [[String: Any]] ?? []
-        return items.compactMap { m in
-            guard let key = m["ratingKey"] as? String, !key.isEmpty else { return nil }
+        try await fetchPlaylists(server: nil)
+    }
+
+    private func fetchPlaylists(server: PlexServerConfig?) async throws -> [PlexPlaylist] {
+        let json = try await requestJson(path: "/playlists?playlistType=audio", server: server)
+        guard let container = json["MediaContainer"] as? [String: Any] else {
+            throw PlexError.network("Plex 返回了无效的歌单列表，请重试。")
+        }
+        guard let items = container["Metadata"] as? [[String: Any]] else {
+            if container["Metadata"] == nil, container["size"] as? Int == 0 { return [] }
+            throw PlexError.network("Plex 歌单列表格式异常，请重试。")
+        }
+        let playlists = items.compactMap { m -> PlexPlaylist? in
+            guard let key = ratingKey(in: m), !key.isEmpty else { return nil }
             let thumbPath = (m["thumb"] as? String) ?? (m["composite"] as? String) ?? ""
+            let smart = (m["smart"] as? Bool) ?? (m["smart"] as? String).flatMap {
+                ["1": true, "0": false, "true": true, "false": false][$0.lowercased()]
+            }
             return PlexPlaylist(
                 ratingKey: key,
                 title: m["title"] as? String ?? "未命名歌单",
                 leafCount: m["leafCount"] as? Int ?? 0,
                 durationMs: m["duration"] as? Int ?? 0,
-                thumb: buildThumbUrl(thumbPath)
+                thumb: buildThumbUrl(thumbPath),
+                isSmart: smart
             )
         }
+        guard items.isEmpty || !playlists.isEmpty else {
+            throw PlexError.network("Plex 歌单缺少有效编号，请重试。")
+        }
+        return playlists
     }
 
     func fetchPlaylistTracks(playlistRatingKey: String) async throws -> [PlexTrack] {
         guard !playlistRatingKey.isEmpty else { throw PlexError.invalidURL }
+        let page = try await fetchPlaylistItems(path: "/playlists/\(urlEncode(playlistRatingKey))/items")
+        return TrackVersionFilter.filterTracks(page.items.map(mapTrack))
+    }
+
+    private func fetchPlaylistItems(path: String, server: PlexServerConfig? = nil) async throws -> (items: [[String: Any]], totalSize: Int?, offset: Int?) {
         let json: [String: Any]
         do {
             // Fail this screen promptly so a slow playlist read does not wait for server discovery and probing.
-            json = try await requestJson(path: "/playlists/\(urlEncode(playlistRatingKey))/items", allowAutoHeal: false)
+            json = try await requestJson(path: path, allowAutoHeal: false, server: server)
         } catch let error as URLError where error.code == .timedOut {
             throw PlexError.network("Plex 加载歌单超时，请重试。")
         }
@@ -444,11 +469,72 @@ final class PlexApiService {
         guard let container = json["MediaContainer"] as? [String: Any] else {
             throw PlexError.network("Plex 返回了无效的歌单数据，请重试。")
         }
+        let totalSize = container["totalSize"] as? Int
+        let offset = container["offset"] as? Int
         if let items = container["Metadata"] as? [[String: Any]] {
-            return TrackVersionFilter.filterTracks(items.map(mapTrack))
+            return (items, totalSize, offset)
         }
-        if container["size"] as? Int == 0 { return [] }
+        if container["size"] as? Int == 0 { return ([], totalSize, offset) }
         throw PlexError.network("Plex 返回的歌单曲目格式异常，请重试。")
+    }
+
+    func addToFavoritesPlaylist(_ track: PlexTrack, server: PlexServerConfig) async throws {
+        let playlists = try await fetchPlaylists(server: server)
+        let matches = playlists.filter { $0.title == "喜欢" && $0.isSmart == false }
+        guard let playlist = matches.first else {
+            throw PlexError.network("当前 Plex 账号下没有找到手动音乐歌单「喜欢」。")
+        }
+        guard matches.count == 1 else {
+            throw PlexError.network("Plex 中有多张手动歌单叫「喜欢」，请保留一个同名歌单后重试。")
+        }
+
+        let metadataPath = "/library/metadata/\(urlEncode(track.id))"
+        let json = try await requestJson(path: metadataPath, server: server)
+        let metadata = (json["MediaContainer"] as? [String: Any])?["Metadata"] as? [[String: Any]] ?? []
+        guard let item = metadata.first, ratingKey(in: item) == track.id,
+              item["type"] as? String == "track",
+              (item["Media"] as? [[String: Any]] ?? []).contains(where: { media in
+                  (media["Part"] as? [[String: Any]] ?? []).contains { $0["key"] as? String == track.partKey }
+              }) else {
+            throw PlexError.network("这首歌与当前 Plex 曲库中的曲目不匹配。")
+        }
+
+        let path = "/playlists/\(urlEncode(playlist.id))/items"
+        if try await playlistContainsTrack(track.id, path: path, server: server) { return }
+
+        let identity = try await requestJson(path: "/identity", server: server)
+        guard let serverID = (identity["MediaContainer"] as? [String: Any])?["machineIdentifier"] as? String,
+              !serverID.isEmpty else {
+            throw PlexError.network("未能识别 Plex 服务器，请重试。")
+        }
+        guard config.token == server.token, config.serverUrl == server.serverUrl else {
+            throw PlexError.network("Plex 连接已更改，请重试。")
+        }
+        let uri = "server://\(serverID)/com.plexapp.plugins.library\(metadataPath)"
+        _ = try await requestJson(path: "\(path)?uri=\(urlEncode(uri))", method: "PUT", server: server)
+    }
+
+    private func playlistContainsTrack(_ key: String, path: String, server: PlexServerConfig) async throws -> Bool {
+        var offset = 0
+        var totalSize: Int?
+        while true {
+            let pagePath = offset == 0 ? path : "\(path)?X-Plex-Container-Start=\(offset)&X-Plex-Container-Size=200"
+            let page = try await fetchPlaylistItems(path: pagePath, server: server)
+            if let actualOffset = page.offset, actualOffset != offset {
+                throw PlexError.network("Plex 返回的歌单分页位置异常，请重试。")
+            }
+            if page.items.contains(where: { ratingKey(in: $0) == key }) { return true }
+            totalSize = page.totalSize ?? totalSize
+            guard let totalSize, offset + page.items.count < totalSize else { return false }
+            guard !page.items.isEmpty else {
+                throw PlexError.network("Plex 歌单曲目列表不完整，请重试。")
+            }
+            offset += page.items.count
+        }
+    }
+
+    private func ratingKey(in item: [String: Any]) -> String? {
+        (item["ratingKey"] as? String) ?? (item["ratingKey"] as? Int).map { String($0) }
     }
 
     func searchAll(query: String) async throws -> PlexSearchResult {
@@ -566,7 +652,7 @@ final class PlexApiService {
             ?? (m["grandparentThumb"] as? String)
             ?? ""
         return PlexTrack(
-            ratingKey: m["ratingKey"] as? String ?? UUID().uuidString,
+            ratingKey: ratingKey(in: m) ?? UUID().uuidString,
             title: m["title"] as? String ?? "Unknown Track",
             artistName: m["grandparentTitle"] as? String ?? m["parentTitle"] as? String ?? "Unknown Artist",
             albumName: m["parentTitle"] as? String ?? "",

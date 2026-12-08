@@ -11,7 +11,7 @@ final class LocalLibraryService: ObservableObject {
     @Published private(set) var isScanning: Bool = false
 
     private let fileManager = FileManager.default
-    nonisolated private static let supportedExtensions: Set<String> = ["flac", "alac", "m4a", "mp3", "wav", "aiff", "aac", "ogg", "m4b"]
+    nonisolated static let supportedExtensions: Set<String> = ["flac", "alac", "m4a", "mp3", "wav", "aiff", "aac", "ogg", "m4b"]
     private var scanRevision = 0
 
     struct ImportResult {

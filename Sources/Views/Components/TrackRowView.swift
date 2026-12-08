@@ -10,6 +10,7 @@ struct TrackRowView: View {
     @EnvironmentObject private var musicOps: MusicOpsService
     @ObservedObject private var offline = OfflineMusicService.shared
     @State private var downloadError: String?
+    @State private var favoriteSyncFailure: PlexFavoriteSyncFailure?
 
     private var isActive: Bool {
         player.currentTrack?.ratingKey == track.ratingKey
@@ -73,12 +74,27 @@ struct TrackRowView: View {
                     Label("下一首播放", systemImage: "text.insert")
                 }
                 Button {
-                    player.toggleFavorite(track)
+                    Task {
+                        do { try await player.toggleFavorite(track) }
+                        catch { favoriteSyncFailure = PlexFavoriteSyncFailure(track: track, error: error) }
+                    }
                 } label: {
                     Label(
                         player.isFavorite(track) ? "取消收藏" : "收藏歌曲",
                         systemImage: player.isFavorite(track) ? "heart.slash" : "heart"
                     )
+                }
+                .disabled(player.syncingPlexFavorites.contains(track.id))
+                if player.isFavorite(track), player.canSyncFavoriteToPlex(track) {
+                    Button {
+                        Task {
+                            do { try await player.syncFavoriteToPlex(track) }
+                            catch { favoriteSyncFailure = PlexFavoriteSyncFailure(track: track, error: error) }
+                        }
+                    } label: {
+                        Label("同步到 Plex「喜欢」", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(player.syncingPlexFavorites.contains(track.id))
                 }
                 if track.sourceType == .plex && !track.partKey.isEmpty {
                     let downloaded = offline.isDownloaded(track)
@@ -111,10 +127,38 @@ struct TrackRowView: View {
             .accessibilityLabel("曲目操作")
         }
         .padding(.vertical, 6)
+        .modifier(PlexFavoriteSyncAlert(failure: $favoriteSyncFailure))
         .alert("下载失败", isPresented: Binding(get: { downloadError != nil }, set: { if !$0 { downloadError = nil } })) {
             Button("好", role: .cancel) { downloadError = nil }
         } message: {
             Text(downloadError ?? "")
+        }
+    }
+}
+
+struct PlexFavoriteSyncFailure {
+    let track: PlexTrack
+    let error: Error
+}
+
+struct PlexFavoriteSyncAlert: ViewModifier {
+    @EnvironmentObject private var player: AudioPlayerEngine
+    @Binding var failure: PlexFavoriteSyncFailure?
+
+    func body(content: Content) -> some View {
+        content.alert("已收藏，Plex 同步失败", isPresented: Binding(
+            get: { failure != nil },
+            set: { if !$0 { failure = nil } }
+        ), presenting: failure) { failed in
+            Button("重试同步") {
+                Task {
+                    do { try await player.syncFavoriteToPlex(failed.track) }
+                    catch { failure = PlexFavoriteSyncFailure(track: failed.track, error: error) }
+                }
+            }
+            Button("好", role: .cancel) {}
+        } message: { failed in
+            Text(failed.error.localizedDescription)
         }
     }
 }

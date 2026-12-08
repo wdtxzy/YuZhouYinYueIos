@@ -86,17 +86,7 @@ struct MineTabView: View {
                         }
                     }
 
-                    if appState.isPlexConfigured && !appState.playlists.isEmpty {
-                        Section("Plex 歌单") {
-                            ForEach(appState.playlists) { playlist in
-                                NavigationLink {
-                                    PlexPlaylistDetailView(playlist: playlist)
-                                } label: {
-                                    mineRow(icon: "music.note.list", color: .orange, title: playlist.title, trailing: "\(playlist.leafCount) 首")
-                                }
-                            }
-                        }
-                    }
+                    plexPlaylistSection
 
                     // Custom Local Playlists
                     Section {
@@ -152,13 +142,41 @@ struct MineTabView: View {
                     }
                 }
                 .scrollContentBackground(.hidden)
+                .refreshable { await appState.loadPlexPlaylists() }
             }
             .navigationTitle("我的")
+            .task { await appState.loadPlexPlaylists() }
             .alert("新建自建歌单", isPresented: $showNewPlaylistAlert) {
                 TextField("输入歌单名称", text: $newPlaylistName)
                 Button("取消", role: .cancel) {}
                 Button("创建") {
                     player.createLocalPlaylist(title: newPlaylistName)
+                }
+            }
+        }
+    }
+
+    private var plexPlaylistSection: some View {
+        Section("Plex 歌单") {
+            if !appState.isPlexConfigured {
+                Button("连接 Plex 查看歌单") { appState.showServerSetup = true }
+            } else {
+                if appState.isLoadingPlaylists {
+                    ProgressView("正在加载 Plex 歌单…")
+                } else if let error = appState.playlistLoadError {
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                    Button("重试加载歌单") { Task { await appState.loadPlexPlaylists() } }
+                } else if appState.playlists.isEmpty {
+                    Text("当前 Plex 账号暂无音乐歌单").font(.footnote).foregroundStyle(.secondary)
+                    Button("刷新歌单") { Task { await appState.loadPlexPlaylists() } }
+                }
+
+                ForEach(appState.playlists) { playlist in
+                    NavigationLink {
+                        PlexPlaylistDetailView(playlist: playlist)
+                    } label: {
+                        mineRow(icon: "music.note.list", color: .orange, title: playlist.title, trailing: "\(playlist.leafCount) 首")
+                    }
                 }
             }
         }

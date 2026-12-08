@@ -9,6 +9,7 @@ struct NowPlayingView: View {
     @State private var showQueueSheet: Bool = false
     @State private var isDraggingSlider: Bool = false
     @State private var sliderValue: Double = 0
+    @State private var favoriteSyncFailure: PlexFavoriteSyncFailure?
 
     var body: some View {
         GeometryReader { viewport in
@@ -27,6 +28,7 @@ struct NowPlayingView: View {
             playerHeader
         }
         .background { playbackBackground }
+        .modifier(PlexFavoriteSyncAlert(failure: $favoriteSyncFailure))
         .sheet(isPresented: $showQueueSheet) {
             NavigationStack {
                 List {
@@ -138,12 +140,17 @@ struct NowPlayingView: View {
                     }
                     Spacer()
                     Button {
-                        player.toggleFavorite(track)
+                        Task {
+                            do { try await player.toggleFavorite(track) }
+                            catch { favoriteSyncFailure = PlexFavoriteSyncFailure(track: track, error: error) }
+                        }
                     } label: {
                         Image(systemName: player.isFavorite(track) ? "heart.fill" : "heart")
                             .font(.system(size: 22))
                             .foregroundStyle(player.isFavorite(track) ? BrandTheme.accent : .white.opacity(0.85))
                     }
+                    .disabled(player.syncingPlexFavorites.contains(track.id))
+                    .accessibilityLabel(player.isFavorite(track) ? "取消收藏" : "收藏歌曲")
                 }
                 .padding(.horizontal, 24)
             }

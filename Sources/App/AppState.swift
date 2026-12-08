@@ -44,7 +44,9 @@ final class AppState: ObservableObject {
     }
     @Published var albums: [PlexAlbum] = []
     @Published var recommendedTracks: [PlexTrack] = []
-    @Published var playlists: [PlexPlaylist] = []
+    @Published private(set) var playlists: [PlexPlaylist] = []
+    @Published private(set) var isLoadingPlaylists = false
+    @Published private(set) var playlistLoadError: String?
     @Published var isLoadingLibrary: Bool = false
     @Published var libraryError: String = ""
 
@@ -54,6 +56,7 @@ final class AppState: ObservableObject {
     var initialSearchSource = "all"
     @Published var showServerSetup: Bool = false
     private var libraryLoadID = UUID()
+    private var playlistLoadID = UUID()
 
     private init() {
         self.plexConfig = PlexApiService.shared.getConfig()
@@ -70,11 +73,17 @@ final class AppState: ObservableObject {
 
     func refreshPlexConfigState() {
         let config = PlexApiService.shared.getConfig()
-        if config.token != plexConfig.token || config.serverUrl != plexConfig.serverUrl ||
-            config.selectedSectionKey != plexConfig.selectedSectionKey {
+        let serverOrAccountChanged = config.token != plexConfig.token || config.serverUrl != plexConfig.serverUrl ||
+            config.serverClientId != plexConfig.serverClientId
+        if serverOrAccountChanged {
+            playlists = []
+            playlistLoadError = nil
+            playlistLoadID = UUID()
+            isLoadingPlaylists = false
+        }
+        if serverOrAccountChanged || config.selectedSectionKey != plexConfig.selectedSectionKey {
             albums = []
             recommendedTracks = []
-            playlists = []
             libraryError = ""
             libraryLoadID = UUID()
             isLoadingLibrary = false
@@ -88,13 +97,38 @@ final class AppState: ObservableObject {
     }
 
     func bootstrapOnLaunch() async {
+        async let plexLibrary: Void = loadPlexLibrary()
         await LocalLibraryService.shared.scanLibrary()
-        if isPlexConfigured {
-            await loadPlexLibrary()
-        }
+        await plexLibrary
     }
 
     func loadPlexLibrary() async {
+        async let playlistLoad: Void = loadPlexPlaylists()
+        await loadPlexMusicLibrary()
+        await playlistLoad
+    }
+
+    func loadPlexPlaylists() async {
+        guard isPlexConfigured, !isLoadingPlaylists else { return }
+        let id = UUID()
+        playlistLoadID = id
+        isLoadingPlaylists = true
+        playlistLoadError = nil
+        defer {
+            if playlistLoadID == id { isLoadingPlaylists = false }
+        }
+
+        do {
+            let fetched = try await PlexApiService.shared.fetchPlaylists()
+            guard playlistLoadID == id, !Task.isCancelled else { return }
+            playlists = fetched
+        } catch {
+            guard playlistLoadID == id, !Task.isCancelled else { return }
+            playlistLoadError = error.localizedDescription
+        }
+    }
+
+    private func loadPlexMusicLibrary() async {
         guard PlexApiService.shared.isConfigured else { return }
         let id = UUID()
         libraryLoadID = id
@@ -123,13 +157,11 @@ final class AppState: ObservableObject {
         guard libraryLoadID == id, !Task.isCancelled else { return }
         async let albumsTask = PlexApiService.shared.fetchAlbums(limit: 60)
         async let recTask = PlexApiService.shared.fetchRecommendedTracks(limit: 30)
-        async let plTask = PlexApiService.shared.fetchPlaylists()
-        let results = (try? await albumsTask, try? await recTask, try? await plTask)
+        let results = (try? await albumsTask, try? await recTask)
         guard libraryLoadID == id, !Task.isCancelled else { return }
         if let fetched = results.0 { albums = fetched }
         if let fetched = results.1 { recommendedTracks = fetched }
-        if let fetched = results.2 { playlists = fetched }
-        if results.0 == nil || results.1 == nil || results.2 == nil {
+        if results.0 == nil || results.1 == nil {
             libraryError = sectionError ?? "部分 Plex 曲库内容加载失败，请下拉重试"
         }
     }

@@ -288,6 +288,7 @@ struct PlexPlaylist: Codable, Hashable, Identifiable {
     var leafCount: Int
     var durationMs: Int
     var thumb: String
+    var isSmart: Bool? = nil
 }
 
 struct PlexSearchResult: Codable, Hashable {

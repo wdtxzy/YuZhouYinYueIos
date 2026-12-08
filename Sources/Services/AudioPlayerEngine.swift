@@ -26,6 +26,7 @@ final class AudioPlayerEngine: ObservableObject {
     @Published private(set) var statusMessage: String = ""
     @Published private(set) var favoriteKeys: Set<String> = []
     @Published private(set) var favoriteTracks: [PlexTrack] = []
+    @Published private(set) var syncingPlexFavorites: Set<String> = []
     @Published private(set) var localPlaylists: [LocalPlaylist] = []
 
     private var player: AVPlayer?
@@ -38,6 +39,8 @@ final class AudioPlayerEngine: ObservableObject {
     private var routeChangeObserver: NSObjectProtocol?
     private var sleepTimer: Timer?
     private var loadTask: Task<Void, Never>?
+    private var temporaryPlaybackFile: URL?
+    private var usesPlexLocalFile = false
     private var initialPositionMs = 0
     private var echoRecordID: UUID?
     private var plexPlaybackTrack: PlexTrack?
@@ -222,6 +225,7 @@ final class AudioPlayerEngine: ObservableObject {
             loadTask?.cancel()
             teardownPlayer()
             playState = .paused
+            statusMessage = ""
             updateNowPlayingInfo()
             return
         }
@@ -354,8 +358,10 @@ final class AudioPlayerEngine: ObservableObject {
         favoriteKeys.contains(track.ratingKey)
     }
 
-    func toggleFavorite(_ track: PlexTrack) {
-        if favoriteKeys.contains(track.ratingKey) {
+    func toggleFavorite(_ track: PlexTrack) async throws {
+        guard !syncingPlexFavorites.contains(track.id) else { return }
+        let adding = !isFavorite(track)
+        if !adding {
             favoriteKeys.remove(track.ratingKey)
             favoriteTracks.removeAll(where: { $0.ratingKey == track.ratingKey })
         } else {
@@ -363,6 +369,18 @@ final class AudioPlayerEngine: ObservableObject {
             favoriteTracks.insert(track, at: 0)
         }
         PreferencesStore.shared.saveCodable(favoriteTracks, forKey: PreferencesStore.Key.favoriteTracks)
+        if adding { try await syncFavoriteToPlex(track) }
+    }
+
+    func canSyncFavoriteToPlex(_ track: PlexTrack) -> Bool {
+        track.sourceType == .plex && !track.partKey.isEmpty && PlexApiService.shared.isConfigured
+    }
+
+    func syncFavoriteToPlex(_ track: PlexTrack) async throws {
+        guard isFavorite(track), canSyncFavoriteToPlex(track), syncingPlexFavorites.insert(track.id).inserted else { return }
+        defer { syncingPlexFavorites.remove(track.id) }
+        let plex = PlexApiService.shared
+        try await plex.addToFavoritesPlaylist(track, server: plex.getConfig())
     }
 
     func createLocalPlaylist(title: String, initialTracks: [PlexTrack] = []) {
@@ -438,7 +456,7 @@ final class AudioPlayerEngine: ObservableObject {
 
     // MARK: - Core Track Resolution & AVPlayer Pipeline
 
-    private func loadCurrentTrack(startPositionMs: Int = 0, onlineFallback: Bool = false) {
+    private func loadCurrentTrack(startPositionMs: Int = 0, onlineFallback: Bool = false, skipPlexCache: Bool = false) {
         guard queue.indices.contains(currentIndex) else { return }
         loadTask?.cancel()
         reportPlexTimeline(state: "stopped")
@@ -489,11 +507,39 @@ final class AudioPlayerEngine: ObservableObject {
             selectedTrack.absSessionId = stream.track.absSessionId
             currentTrack = selectedTrack
             durationMs = stream.track.durationMs
+            var playbackURL = stream.url
+            if !skipPlexCache, stream.track.sourceType == .plex, !stream.url.isFileURL {
+                playbackURL = await preparePlexPlaybackURL(stream.url, track: stream.track) ?? stream.url
+            }
+            guard !Task.isCancelled else { return }
+            usesPlexLocalFile = stream.track.sourceType == .plex && playbackURL.isFileURL
             plexPlaybackTrack = stream.track.sourceType == .plex ? stream.track : nil
             let lx = LxSourceService.shared
             let canFallBack = plexPlaybackTrack != nil && lx.sourcePriority == .plexFirstLxFallback
                 && lx.scripts.contains(where: \.enabled)
-            startAVPlayer(url: stream.url, headers: stream.headers, lyricsTrack: stream.track, canFallBack: canFallBack)
+            startAVPlayer(url: playbackURL, headers: stream.headers, lyricsTrack: stream.track, canFallBack: canFallBack)
+        }
+    }
+
+    private func preparePlexPlaybackURL(_ remoteURL: URL, track: PlexTrack) async -> URL? {
+        let offline = OfflineMusicService.shared
+        if let downloaded = offline.fileURL(for: track) { return downloaded }
+        guard PreferencesStore.shared.bool(forKey: PreferencesStore.Key.preloadPlexTrackBeforePlayback),
+              LocalLibraryService.supportedExtensions.contains(remoteURL.pathExtension.lowercased()) else { return nil }
+
+        statusMessage = "正在提前缓存 Plex 歌曲…"
+        do {
+            let file = try await offline.cacheForPlayback(from: remoteURL)
+            guard !Task.isCancelled else {
+                try? FileManager.default.removeItem(at: file)
+                return nil
+            }
+            temporaryPlaybackFile = file
+            statusMessage = ""
+            return file
+        } catch {
+            if !Task.isCancelled { statusMessage = "整首缓存未完成，已切换到流式播放" }
+            return nil
         }
     }
 
@@ -563,6 +609,7 @@ final class AudioPlayerEngine: ObservableObject {
     private func startAVPlayer(url: URL, headers: [String: String], lyricsTrack: PlexTrack, canFallBack: Bool) {
         let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
+        if !url.isFileURL { item.preferredForwardBufferDuration = 30 }
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.automaticallyWaitsToMinimizeStalling = !url.isFileURL
         player = newPlayer
@@ -671,6 +718,11 @@ final class AudioPlayerEngine: ObservableObject {
     }
 
     private func handlePlaybackFailure(_ error: Error?, canFallBack: Bool) {
+        if usesPlexLocalFile {
+            loadCurrentTrack(startPositionMs: currentTimeMs, skipPlexCache: true)
+            statusMessage = "本机缓存无法播放，已切换到流式播放"
+            return
+        }
         if canFallBack {
             loadCurrentTrack(startPositionMs: currentTimeMs, onlineFallback: true)
             return
@@ -707,6 +759,11 @@ final class AudioPlayerEngine: ObservableObject {
         endObserver = nil
         player?.pause()
         player = nil
+        usesPlexLocalFile = false
+        if let temporaryPlaybackFile {
+            try? FileManager.default.removeItem(at: temporaryPlaybackFile)
+            self.temporaryPlaybackFile = nil
+        }
     }
 
     func persistAudiobookProgress() {
