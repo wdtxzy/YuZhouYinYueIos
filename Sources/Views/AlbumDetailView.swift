@@ -34,7 +34,7 @@ struct AlbumDetailView: View {
                     HStack(spacing: 12) {
                         Button {
                             if !tracks.isEmpty {
-                                player.play(tracks: tracks, startIndex: 0)
+                                player.play(tracks: tracks, shuffled: false)
                             }
                         } label: {
                             Label("播放全部", systemImage: "play.fill")
@@ -44,7 +44,7 @@ struct AlbumDetailView: View {
 
                         Button {
                             if !tracks.isEmpty {
-                                player.play(tracks: tracks.shuffled(), startIndex: 0)
+                                player.playShuffled(tracks: tracks)
                             }
                         } label: {
                             Label("随机播放", systemImage: "shuffle")

@@ -20,7 +20,7 @@ final class AudioPlayerEngine: ObservableObject {
     @Published private(set) var currentTimeMs: Int = 0
     @Published private(set) var durationMs: Int = 0
     @Published var repeatMode: RepeatMode = .all
-    @Published var isShuffle: Bool = false
+    @Published private(set) var isShuffle: Bool = false
     @Published var playbackRate: Float = 1.0
     @Published private(set) var sleepTimerRemainingSec: Int = 0
     @Published private(set) var statusMessage: String = ""
@@ -42,6 +42,7 @@ final class AudioPlayerEngine: ObservableObject {
     private var plexPlaybackTrack: PlexTrack?
     private var lastArtworkUrl: String = ""
     private var cachedArtworkImage: UIImage?
+    private var shuffleOrder = ShufflePlaybackOrder()
 
     private init() {
         let store = PreferencesStore.shared
@@ -59,6 +60,14 @@ final class AudioPlayerEngine: ObservableObject {
 
     var isPlaying: Bool {
         playState == .playing
+    }
+
+    var canShuffle: Bool {
+        queue.count > 1 && !queue.contains(where: \.isAudiobook)
+    }
+
+    var playbackQueueIndices: [Int] {
+        isShuffle ? shuffleOrder.indices : Array(queue.indices)
     }
 
     var progressFraction: Double {
@@ -152,13 +161,30 @@ final class AudioPlayerEngine: ObservableObject {
 
     // MARK: - Playback Controls
 
-    func play(tracks: [PlexTrack], startIndex: Int = 0, startPositionMs: Int = 0) {
+    func play(tracks: [PlexTrack], startIndex: Int = 0, startPositionMs: Int = 0, shuffled: Bool? = nil) {
         guard !tracks.isEmpty else { return }
         let safeIdx = max(0, min(tracks.count - 1, startIndex))
         persistAudiobookProgress()
         queue = tracks
         currentIndex = safeIdx
+        setShuffle(shuffled ?? isShuffle)
         loadCurrentTrack(startPositionMs: startPositionMs)
+    }
+
+    func playShuffled(tracks: [PlexTrack]) {
+        guard !tracks.contains(where: \.isAudiobook), let index = tracks.indices.randomElement() else { return }
+        play(tracks: tracks, startIndex: index, shuffled: true)
+    }
+
+    func toggleShuffle() {
+        setShuffle(!isShuffle)
+    }
+
+    private func setShuffle(_ enabled: Bool) {
+        isShuffle = enabled && canShuffle
+        if isShuffle {
+            shuffleOrder.reset(count: queue.count, startingAt: currentIndex)
+        }
     }
 
     func playSingle(_ track: PlexTrack) {
@@ -171,6 +197,10 @@ final class AudioPlayerEngine: ObservableObject {
             return
         }
         let insertIdx = min(queue.count, max(0, currentIndex + 1))
+        if isShuffle {
+            if track.isAudiobook { setShuffle(false) }
+            else { shuffleOrder.insertNext(at: insertIdx, after: currentIndex) }
+        }
         queue.insert(track, at: insertIdx)
     }
 
@@ -247,25 +277,21 @@ final class AudioPlayerEngine: ObservableObject {
             loadCurrentTrack()
             return
         }
-        if isShuffle && queue.count > 1 {
-            var nextIdx = Int.random(in: 0..<queue.count)
-            if nextIdx == currentIndex {
-                nextIdx = (currentIndex + 1) % queue.count
-            }
-            currentIndex = nextIdx
+        let wraps = repeatMode == .all || userTriggered
+        let nextIndex: Int?
+        if isShuffle {
+            nextIndex = shuffleOrder.next(after: currentIndex, wrap: wraps)
         } else {
-            let nextIdx = currentIndex + 1
-            if nextIdx < queue.count {
-                currentIndex = nextIdx
-            } else if repeatMode == .all || userTriggered {
-                currentIndex = 0
-            } else {
-                playState = .stopped
-                reportPlexTimeline(state: "stopped")
-                updateNowPlayingInfo()
-                return
-            }
+            let sequential = currentIndex + 1
+            nextIndex = sequential < queue.count ? sequential : (wraps ? 0 : nil)
         }
+        guard let nextIndex else {
+            playState = .stopped
+            reportPlexTimeline(state: "stopped")
+            updateNowPlayingInfo()
+            return
+        }
+        currentIndex = nextIndex
         loadCurrentTrack()
     }
 
@@ -276,7 +302,9 @@ final class AudioPlayerEngine: ObservableObject {
             return
         }
         persistAudiobookProgress()
-        if currentIndex > 0 {
+        if isShuffle, let previous = shuffleOrder.previous(before: currentIndex) {
+            currentIndex = previous
+        } else if currentIndex > 0 {
             currentIndex -= 1
         } else {
             currentIndex = queue.count - 1
@@ -287,6 +315,7 @@ final class AudioPlayerEngine: ObservableObject {
     func playQueueIndex(_ idx: Int) {
         guard idx >= 0 && idx < queue.count else { return }
         persistAudiobookProgress()
+        if isShuffle { shuffleOrder.prioritize(idx, after: currentIndex) }
         currentIndex = idx
         loadCurrentTrack()
     }

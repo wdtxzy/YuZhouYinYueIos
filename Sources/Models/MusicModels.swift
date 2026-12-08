@@ -32,6 +32,43 @@ enum RepeatMode: String, Codable, CaseIterable {
     }
 }
 
+struct ShufflePlaybackOrder {
+    private(set) var indices: [Int] = []
+
+    mutating func reset(count: Int, startingAt index: Int) {
+        indices = [index] + (0..<count).filter { $0 != index }.shuffled()
+    }
+
+    mutating func next(after current: Int, wrap: Bool) -> Int? {
+        guard let position = indices.firstIndex(of: current) else { return nil }
+        if position + 1 < indices.count { return indices[position + 1] }
+        guard wrap else { return nil }
+        indices.shuffle()
+        if indices.first == current, let nextPosition = indices.indices.dropFirst().randomElement() {
+            indices.swapAt(0, nextPosition)
+        }
+        return indices.first
+    }
+
+    func previous(before current: Int) -> Int? {
+        guard let position = indices.firstIndex(of: current) else { return nil }
+        return position > 0 ? indices[position - 1] : indices.last
+    }
+
+    mutating func prioritize(_ selected: Int, after current: Int) {
+        guard let position = indices.firstIndex(of: current),
+              let selectedPosition = indices.firstIndex(of: selected), selectedPosition > position else { return }
+        indices.remove(at: selectedPosition)
+        indices.insert(selected, at: position + 1)
+    }
+
+    mutating func insertNext(at index: Int, after current: Int) {
+        guard let position = indices.firstIndex(of: current) else { return }
+        indices = indices.map { $0 >= index ? $0 + 1 : $0 }
+        indices.insert(index, at: position + 1)
+    }
+}
+
 enum PlayState: String, Codable {
     case idle
     case loading

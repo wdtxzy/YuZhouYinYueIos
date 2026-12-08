@@ -130,6 +130,6 @@ struct ListenNowTabView: View {
             appState.openSearch()
             return
         }
-        player.play(tracks: pool.shuffled(), startIndex: 0)
+        player.playShuffled(tracks: pool)
     }
 }

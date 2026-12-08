@@ -30,6 +30,7 @@ struct MusicChartView: View {
             }
             let displayedTracks = tracks
             if !displayedTracks.isEmpty {
+                PlaylistPlaybackActions(tracks: displayedTracks, playTitle: nextPage == nil && !savesLoadedTracks ? "播放全部" : "播放已加载曲目")
                 Section("歌单曲目") {
                     ForEach(Array(displayedTracks.enumerated()), id: \.offset) { index, track in
                         TrackRowView(track: track, indexNumber: index + 1) {
@@ -50,9 +51,6 @@ struct MusicChartView: View {
         .navigationTitle(chart.title)
         .toolbar {
             if !tracks.isEmpty {
-                Button(nextPage == nil && !savesLoadedTracks ? "播放全部" : "播放已加载曲目", systemImage: "play.fill") {
-                    player.play(tracks: tracks)
-                }
                 Button(savesLoadedTracks ? "将已加载曲目存为歌单" : "保存为歌单", systemImage: "text.badge.plus") {
                     Task { await savePlaylist() }
                 }

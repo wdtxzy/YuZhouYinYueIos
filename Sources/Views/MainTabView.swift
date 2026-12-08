@@ -2,38 +2,33 @@ import SwiftUI
 
 struct MainTabView: View {
     @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var player: AudioPlayerEngine
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            TabView(selection: $appState.selectedTab) {
-                HomeTabView()
-                    .tabItem { Label(MainTab.home.title, systemImage: MainTab.home.icon) }
-                    .tag(MainTab.home)
+        TabView(selection: $appState.selectedTab) {
+            HomeTabView()
+                .modifier(MiniPlayerLayout())
+                .tabItem { Label(MainTab.home.title, systemImage: MainTab.home.icon) }
+                .tag(MainTab.home)
 
-                ListenNowTabView()
-                    .tabItem { Label(MainTab.listenNow.title, systemImage: MainTab.listenNow.icon) }
-                    .tag(MainTab.listenNow)
+            ListenNowTabView()
+                .modifier(MiniPlayerLayout())
+                .tabItem { Label(MainTab.listenNow.title, systemImage: MainTab.listenNow.icon) }
+                .tag(MainTab.listenNow)
 
-                AudiobookTabView()
-                    .tabItem { Label(MainTab.audiobook.title, systemImage: MainTab.audiobook.icon) }
-                    .tag(MainTab.audiobook)
+            AudiobookTabView()
+                .modifier(MiniPlayerLayout())
+                .tabItem { Label(MainTab.audiobook.title, systemImage: MainTab.audiobook.icon) }
+                .tag(MainTab.audiobook)
 
-                EchoTabView()
-                    .tabItem { Label(MainTab.echo.title, systemImage: MainTab.echo.icon) }
-                    .tag(MainTab.echo)
+            EchoTabView()
+                .modifier(MiniPlayerLayout())
+                .tabItem { Label(MainTab.echo.title, systemImage: MainTab.echo.icon) }
+                .tag(MainTab.echo)
 
-                MineTabView()
-                    .tabItem { Label(MainTab.mine.title, systemImage: MainTab.mine.icon) }
-                    .tag(MainTab.mine)
-            }
-
-            if let track = player.currentTrack {
-                FloatingMiniPlayerBar(track: track)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 56)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            MineTabView()
+                .modifier(MiniPlayerLayout())
+                .tabItem { Label(MainTab.mine.title, systemImage: MainTab.mine.icon) }
+                .tag(MainTab.mine)
         }
         .fullScreenCover(isPresented: $appState.showNowPlaying) {
             NowPlayingView { appState.showNowPlaying = false }
@@ -41,6 +36,21 @@ struct MainTabView: View {
         .sheet(isPresented: $appState.showSearch) {
             NavigationStack {
                 SearchView(initialSource: appState.initialSearchSource)
+            }
+        }
+    }
+}
+
+private struct MiniPlayerLayout: ViewModifier {
+    @EnvironmentObject private var player: AudioPlayerEngine
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
+            if let track = player.currentTrack {
+                FloatingMiniPlayerBar(track: track)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
             }
         }
     }
@@ -90,6 +100,7 @@ private struct FloatingMiniPlayerBar: View {
                         .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("上一首")
 
                 Button {
                     player.togglePlayPause()
@@ -111,6 +122,7 @@ private struct FloatingMiniPlayerBar: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
 
                 Button {
                     player.nextTrack()
@@ -120,6 +132,7 @@ private struct FloatingMiniPlayerBar: View {
                         .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("下一首")
             }
         }
         .padding(.horizontal, 12)

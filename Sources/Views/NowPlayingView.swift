@@ -32,13 +32,15 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showQueueSheet) {
             NavigationStack {
                 List {
-                    ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, item in
+                    let queue = player.queue
+                    ForEach(Array(player.playbackQueueIndices.enumerated()), id: \.element) { position, idx in
+                        let item = queue[idx]
                         Button {
                             player.playQueueIndex(idx)
                             showQueueSheet = false
                         } label: {
                             HStack {
-                                Text("\(idx + 1)")
+                                Text("\(position + 1)")
                                     .font(.caption.monospaced())
                                     .foregroundStyle(idx == player.currentIndex ? BrandTheme.accent : .secondary)
                                     .frame(width: 26)
@@ -196,12 +198,18 @@ struct NowPlayingView: View {
             // Primary Transport Controls
             HStack(spacing: 28) {
                 Button {
-                    player.isShuffle.toggle()
+                    player.toggleShuffle()
                 } label: {
-                    Image(systemName: "shuffle")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(player.isShuffle ? BrandTheme.accent : .white.opacity(0.72))
+                    VStack(spacing: 4) {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text("随机").font(.caption2)
+                    }
+                    .foregroundStyle(player.isShuffle ? BrandTheme.accent : .white.opacity(0.72))
                 }
+                .disabled(!player.canShuffle)
+                .accessibilityLabel("随机播放")
+                .accessibilityValue(player.isShuffle ? "开启" : "关闭")
 
                 Button {
                     if player.currentTrack?.isAudiobook == true {

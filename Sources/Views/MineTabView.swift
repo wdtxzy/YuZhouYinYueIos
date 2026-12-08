@@ -188,7 +188,6 @@ struct MineTabView: View {
 
 private struct PlexPlaylistDetailView: View {
     let playlist: PlexPlaylist
-    private let player = AudioPlayerEngine.shared
     @State private var tracks: [PlexTrack] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -203,17 +202,13 @@ private struct PlexPlaylistDetailView: View {
                 Button("重试") { Task { await loadTracks() } }
             }
             if !tracks.isEmpty {
+                PlaylistPlaybackActions(tracks: tracks)
                 PlexPlaylistTrackRows(tracks: tracks)
             } else if !isLoading && errorMessage == nil {
                 ContentUnavailableView("暂无曲目", systemImage: "music.note.list")
             }
         }
         .navigationTitle(playlist.title)
-        .toolbar {
-            if !tracks.isEmpty {
-                Button("播放全部", systemImage: "play.fill") { player.play(tracks: tracks) }
-            }
-        }
         .task(id: playlist.id) { await loadTracks() }
         .refreshable { await loadTracks() }
     }
@@ -241,6 +236,7 @@ private struct FavoritesListView: View {
             if player.favoriteTracks.isEmpty {
                 ContentUnavailableView("暂无收藏歌曲", systemImage: "heart.slash", description: Text("在播放页或歌曲菜单点击收藏即可添加到这里"))
             } else {
+                PlaylistPlaybackActions(tracks: player.favoriteTracks)
                 ForEach(Array(player.favoriteTracks.enumerated()), id: \.element.id) { idx, track in
                     TrackRowView(track: track, indexNumber: idx + 1) {
                         player.play(tracks: player.favoriteTracks, startIndex: idx)
@@ -249,13 +245,6 @@ private struct FavoritesListView: View {
             }
         }
         .navigationTitle("我喜欢的音乐")
-        .toolbar {
-            if !player.favoriteTracks.isEmpty {
-                Button("全部播放") {
-                    player.play(tracks: player.favoriteTracks, startIndex: 0)
-                }
-            }
-        }
     }
 }
 
@@ -272,6 +261,7 @@ private struct LocalPlaylistDetailView: View {
             if let syncStatus { Text(syncStatus).font(.footnote).foregroundStyle(.secondary) }
             if isUpdating { ProgressView("正在更新歌单…") }
             if let playlist, !playlist.tracks.isEmpty {
+                PlaylistPlaybackActions(tracks: playlist.tracks)
                 ForEach(playlist.tracks.indices, id: \.self) { idx in
                     TrackRowView(track: playlist.tracks[idx], indexNumber: idx + 1) {
                         player.play(tracks: playlist.tracks, startIndex: idx)
@@ -283,11 +273,6 @@ private struct LocalPlaylistDetailView: View {
         }
         .navigationTitle(playlist?.title ?? "自建歌单")
         .toolbar {
-            if let playlist, !playlist.tracks.isEmpty {
-                Button("播放全部") {
-                    player.play(tracks: playlist.tracks, startIndex: 0)
-                }
-            }
             if OnlinePlaylistProvider.source(for: playlist?.sourceUrl) != nil {
                 Button("更新歌单", systemImage: "arrow.clockwise") { Task { await syncPlaylist() } }
                     .disabled(isUpdating)

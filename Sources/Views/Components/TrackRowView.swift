@@ -118,3 +118,28 @@ struct TrackRowView: View {
         }
     }
 }
+
+struct PlaylistPlaybackActions: View {
+    let tracks: [PlexTrack]
+    var playTitle = "播放全部"
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                AudioPlayerEngine.shared.play(tracks: tracks, shuffled: false)
+            } label: {
+                Label(playTitle, systemImage: "play.fill").frame(maxWidth: .infinity)
+            }
+
+            Button {
+                AudioPlayerEngine.shared.playShuffled(tracks: tracks)
+            } label: {
+                Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity)
+            }
+            .disabled(tracks.count < 2 || tracks.contains(where: \.isAudiobook))
+        }
+        .buttonStyle(.borderless)
+        .font(.subheadline.weight(.semibold))
+        .padding(.vertical, 4)
+    }
+}

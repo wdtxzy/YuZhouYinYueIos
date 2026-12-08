@@ -76,9 +76,9 @@ struct HomeTabView: View {
                                     gradientColors: [Color(red: 0.96, green: 0.22, blue: 0.44), Color(red: 0.42, green: 0.14, blue: 0.54)]
                                 ) {
                                     if !appState.recommendedTracks.isEmpty {
-                                        player.play(tracks: appState.recommendedTracks.shuffled(), startIndex: 0)
+                                        player.playShuffled(tracks: appState.recommendedTracks)
                                     } else if !localLibrary.tracks.isEmpty {
-                                        player.play(tracks: localLibrary.tracks.shuffled(), startIndex: 0)
+                                        player.playShuffled(tracks: localLibrary.tracks)
                                     } else {
                                         appState.openSearch()
                                     }
