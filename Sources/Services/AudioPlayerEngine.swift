@@ -17,10 +17,10 @@ final class AudioPlayerEngine: ObservableObject {
     @Published private(set) var queue: [PlexTrack] = []
     @Published private(set) var currentIndex: Int = -1
     @Published private(set) var playState: PlayState = .idle
+    @Published private(set) var isBuffering = false
     @Published private(set) var currentTimeMs: Int = 0
     @Published private(set) var durationMs: Int = 0
-    @Published var repeatMode: RepeatMode = .all
-    @Published private(set) var isShuffle: Bool = false
+    @Published private(set) var playbackMode: PlaybackMode = .listLoop
     @Published var playbackRate: Float = 1.0
     @Published private(set) var sleepTimerRemainingSec: Int = 0
     @Published private(set) var statusMessage: String = ""
@@ -30,6 +30,7 @@ final class AudioPlayerEngine: ObservableObject {
 
     private var player: AVPlayer?
     private var itemStatusObserver: NSKeyValueObservation?
+    private var timeControlObserver: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
@@ -62,12 +63,12 @@ final class AudioPlayerEngine: ObservableObject {
         playState == .playing
     }
 
-    var canShuffle: Bool {
+    private var canShuffle: Bool {
         queue.count > 1 && !queue.contains(where: \.isAudiobook)
     }
 
     var playbackQueueIndices: [Int] {
-        isShuffle ? shuffleOrder.indices : Array(queue.indices)
+        playbackMode == .shuffle ? shuffleOrder.indices : Array(queue.indices)
     }
 
     var progressFraction: Double {
@@ -161,29 +162,31 @@ final class AudioPlayerEngine: ObservableObject {
 
     // MARK: - Playback Controls
 
-    func play(tracks: [PlexTrack], startIndex: Int = 0, startPositionMs: Int = 0, shuffled: Bool? = nil) {
+    func play(tracks: [PlexTrack], startIndex: Int = 0, startPositionMs: Int = 0, mode: PlaybackMode? = nil) {
         guard !tracks.isEmpty else { return }
         let safeIdx = max(0, min(tracks.count - 1, startIndex))
         persistAudiobookProgress()
         queue = tracks
         currentIndex = safeIdx
-        setShuffle(shuffled ?? isShuffle)
+        setPlaybackMode(mode ?? playbackMode)
         loadCurrentTrack(startPositionMs: startPositionMs)
     }
 
     func playShuffled(tracks: [PlexTrack]) {
         guard !tracks.contains(where: \.isAudiobook), let index = tracks.indices.randomElement() else { return }
-        play(tracks: tracks, startIndex: index, shuffled: true)
+        play(tracks: tracks, startIndex: index, mode: .shuffle)
     }
 
-    func toggleShuffle() {
-        setShuffle(!isShuffle)
+    func cyclePlaybackMode() {
+        setPlaybackMode(playbackMode.next(canShuffle: canShuffle))
     }
 
-    private func setShuffle(_ enabled: Bool) {
-        isShuffle = enabled && canShuffle
-        if isShuffle {
+    private func setPlaybackMode(_ mode: PlaybackMode) {
+        if mode == .shuffle && canShuffle {
             shuffleOrder.reset(count: queue.count, startingAt: currentIndex)
+            playbackMode = .shuffle
+        } else {
+            playbackMode = mode == .shuffle ? .listLoop : mode
         }
     }
 
@@ -197,8 +200,8 @@ final class AudioPlayerEngine: ObservableObject {
             return
         }
         let insertIdx = min(queue.count, max(0, currentIndex + 1))
-        if isShuffle {
-            if track.isAudiobook { setShuffle(false) }
+        if playbackMode == .shuffle {
+            if track.isAudiobook { setPlaybackMode(.listLoop) }
             else { shuffleOrder.insertNext(at: insertIdx, after: currentIndex) }
         }
         queue.insert(track, at: insertIdx)
@@ -225,6 +228,8 @@ final class AudioPlayerEngine: ObservableObject {
         player?.pause()
         if playState == .playing {
             playState = .paused
+            if isBuffering { isBuffering = false }
+            if let player { updatePlaybackPosition(from: player.currentTime()) }
             persistAudiobookProgress()
             reportPlexTimeline(state: "paused")
         }
@@ -240,8 +245,9 @@ final class AudioPlayerEngine: ObservableObject {
             return
         }
         configureAudioSession()
-        player.playImmediately(atRate: playbackRate)
         playState = .playing
+        player.rate = playbackRate
+        refreshBufferingStatus(for: player)
         reportPlexTimeline(state: "playing")
         updateNowPlayingInfo()
     }
@@ -250,9 +256,15 @@ final class AudioPlayerEngine: ObservableObject {
         guard let player, playState == .playing || playState == .paused else { return }
         let clamped = max(0, min(max(durationMs, 1), targetMs))
         let cmTime = CMTime(value: CMTimeValue(clamped), timescale: 1000)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTimeMs = clamped
-        LyricService.shared.updatePlaybackTime(ms: clamped)
+        updatePlaybackPosition(from: cmTime)
+        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
+            guard finished else { return }
+            Task { @MainActor in
+                guard let self, let player, self.player === player else { return }
+                self.updatePlaybackPosition(from: player.currentTime())
+                self.updateNowPlayingElapsedOnly()
+            }
+        }
         updateNowPlayingInfo()
     }
 
@@ -273,25 +285,16 @@ final class AudioPlayerEngine: ObservableObject {
     func nextTrack(userTriggered: Bool = true) {
         guard !queue.isEmpty else { return }
         persistAudiobookProgress()
-        if !userTriggered && repeatMode == .one {
+        if !userTriggered && playbackMode == .singleLoop {
             loadCurrentTrack()
             return
         }
-        let wraps = repeatMode == .all || userTriggered
-        let nextIndex: Int?
-        if isShuffle {
-            nextIndex = shuffleOrder.next(after: currentIndex, wrap: wraps)
+        if playbackMode == .shuffle {
+            guard let nextIndex = shuffleOrder.next(after: currentIndex) else { return }
+            currentIndex = nextIndex
         } else {
-            let sequential = currentIndex + 1
-            nextIndex = sequential < queue.count ? sequential : (wraps ? 0 : nil)
+            currentIndex = (currentIndex + 1) % queue.count
         }
-        guard let nextIndex else {
-            playState = .stopped
-            reportPlexTimeline(state: "stopped")
-            updateNowPlayingInfo()
-            return
-        }
-        currentIndex = nextIndex
         loadCurrentTrack()
     }
 
@@ -302,7 +305,7 @@ final class AudioPlayerEngine: ObservableObject {
             return
         }
         persistAudiobookProgress()
-        if isShuffle, let previous = shuffleOrder.previous(before: currentIndex) {
+        if playbackMode == .shuffle, let previous = shuffleOrder.previous(before: currentIndex) {
             currentIndex = previous
         } else if currentIndex > 0 {
             currentIndex -= 1
@@ -315,7 +318,7 @@ final class AudioPlayerEngine: ObservableObject {
     func playQueueIndex(_ idx: Int) {
         guard idx >= 0 && idx < queue.count else { return }
         persistAudiobookProgress()
-        if isShuffle { shuffleOrder.prioritize(idx, after: currentIndex) }
+        if playbackMode == .shuffle { shuffleOrder.prioritize(idx, after: currentIndex) }
         currentIndex = idx
         loadCurrentTrack()
     }
@@ -487,7 +490,9 @@ final class AudioPlayerEngine: ObservableObject {
             currentTrack = selectedTrack
             durationMs = stream.track.durationMs
             plexPlaybackTrack = stream.track.sourceType == .plex ? stream.track : nil
-            let canFallBack = plexPlaybackTrack != nil && LxSourceService.shared.sourcePriority == .plexFirstLxFallback
+            let lx = LxSourceService.shared
+            let canFallBack = plexPlaybackTrack != nil && lx.sourcePriority == .plexFirstLxFallback
+                && lx.scripts.contains(where: \.enabled)
             startAVPlayer(url: stream.url, headers: stream.headers, lyricsTrack: stream.track, canFallBack: canFallBack)
         }
     }
@@ -559,8 +564,16 @@ final class AudioPlayerEngine: ObservableObject {
         let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
         let newPlayer = AVPlayer(playerItem: item)
+        newPlayer.automaticallyWaitsToMinimizeStalling = !url.isFileURL
         player = newPlayer
         configureAudioSession()
+
+        timeControlObserver = newPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self, weak newPlayer] _, _ in
+            Task { @MainActor in
+                guard let self, let newPlayer, self.player === newPlayer else { return }
+                self.refreshBufferingStatus(for: newPlayer)
+            }
+        }
 
         itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
             Task { @MainActor in
@@ -591,16 +604,15 @@ final class AudioPlayerEngine: ObservableObject {
         timeObserverToken = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak newPlayer] time in
             Task { @MainActor in
                 guard let self, let newPlayer, self.player === newPlayer, self.playState == .playing else { return }
-                let seconds = time.seconds
-                if seconds.isFinite && seconds >= 0 {
-                    self.currentTimeMs = Int(seconds * 1000)
-                    LyricService.shared.updatePlaybackTime(ms: self.currentTimeMs)
-                }
+                self.updatePlaybackPosition(from: time)
                 let duration = newPlayer.currentItem?.duration.seconds ?? 0
                 if duration.isFinite && duration > 0 {
-                    self.durationMs = Int(duration * 1000)
+                    let durationMs = Int(duration * 1000)
+                    if self.durationMs != durationMs {
+                        self.durationMs = durationMs
+                        self.updateNowPlayingElapsedOnly()
+                    }
                 }
-                self.updateNowPlayingElapsedOnly()
             }
         }
 
@@ -631,14 +643,31 @@ final class AudioPlayerEngine: ObservableObject {
             guard self.player === player, playState == .loading else { return }
             currentTimeMs = position
         }
-        player.playImmediately(atRate: playbackRate)
         playState = .playing
+        player.rate = playbackRate
+        refreshBufferingStatus(for: player)
         var historyTrack = track
         historyTrack.durationMs = durationMs
         echoRecordID = track.isAudiobook ? nil : EchoStatsService.shared.startPlay(track: historyTrack)
         reportPlexTimeline(state: "playing")
         updateNowPlayingInfo(fetchArtwork: true)
         await LyricService.shared.loadLyrics(for: lyricsTrack)
+    }
+
+    private func refreshBufferingStatus(for player: AVPlayer) {
+        let buffering = isPlaying && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        guard buffering != isBuffering else { return }
+        isBuffering = buffering
+        updatePlaybackPosition(from: player.currentTime())
+        updateNowPlayingElapsedOnly()
+    }
+
+    private func updatePlaybackPosition(from time: CMTime) {
+        let seconds = time.seconds
+        guard seconds.isFinite && seconds >= 0 else { return }
+        let positionMs = Int(seconds * 1000)
+        if currentTimeMs != positionMs { currentTimeMs = positionMs }
+        LyricService.shared.updatePlaybackTime(ms: positionMs)
     }
 
     private func handlePlaybackFailure(_ error: Error?, canFallBack: Bool) {
@@ -660,6 +689,8 @@ final class AudioPlayerEngine: ObservableObject {
 
     private func teardownPlayer() {
         itemStatusObserver = nil
+        timeControlObserver = nil
+        if isBuffering { isBuffering = false }
         if let failureObserver {
             NotificationCenter.default.removeObserver(failureObserver)
             self.failureObserver = nil
@@ -693,6 +724,10 @@ final class AudioPlayerEngine: ObservableObject {
 
     // MARK: - Lock Screen & Control Center Now Playing
 
+    private var nowPlayingRate: Double {
+        isPlaying && !isBuffering ? Double(playbackRate) : 0
+    }
+
     private func updateNowPlayingInfo(fetchArtwork: Bool = false) {
         guard let track = currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -705,7 +740,7 @@ final class AudioPlayerEngine: ObservableObject {
             MPMediaItemPropertyAlbumTitle: track.albumName,
             MPMediaItemPropertyPlaybackDuration: Double(max(durationMs, track.durationMs)) / 1000.0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentTimeMs) / 1000.0,
-            MPNowPlayingInfoPropertyPlaybackRate: playState == .playing ? Double(playbackRate) : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: nowPlayingRate
         ]
         if let img = cachedArtworkImage, lastArtworkUrl == track.thumb {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
@@ -730,7 +765,7 @@ final class AudioPlayerEngine: ObservableObject {
         guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(currentTimeMs) / 1000.0
         info[MPMediaItemPropertyPlaybackDuration] = Double(max(durationMs, 1)) / 1000.0
-        info[MPNowPlayingInfoPropertyPlaybackRate] = playState == .playing ? Double(playbackRate) : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = nowPlayingRate
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

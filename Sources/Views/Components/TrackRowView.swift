@@ -126,7 +126,7 @@ struct PlaylistPlaybackActions: View {
     var body: some View {
         HStack(spacing: 12) {
             Button {
-                AudioPlayerEngine.shared.play(tracks: tracks, shuffled: false)
+                AudioPlayerEngine.shared.play(tracks: tracks, mode: .listLoop)
             } label: {
                 Label(playTitle, systemImage: "play.fill").frame(maxWidth: .infinity)
             }

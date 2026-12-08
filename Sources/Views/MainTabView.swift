@@ -109,7 +109,7 @@ private struct FloatingMiniPlayerBar: View {
                         Circle()
                             .fill(BrandTheme.accent)
                             .frame(width: 36, height: 36)
-                        if player.playState == .loading {
+                        if player.playState == .loading || player.isBuffering {
                             ProgressView()
                                 .tint(.white)
                                 .scaleEffect(0.75)
@@ -122,7 +122,8 @@ private struct FloatingMiniPlayerBar: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+                .accessibilityLabel(player.isPlaying || player.playState == .loading ? "暂停" : "播放")
+                .accessibilityValue(player.isBuffering ? "音频缓冲中" : "")
 
                 Button {
                     player.nextTrack()

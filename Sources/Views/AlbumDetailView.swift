@@ -34,7 +34,7 @@ struct AlbumDetailView: View {
                     HStack(spacing: 12) {
                         Button {
                             if !tracks.isEmpty {
-                                player.play(tracks: tracks, shuffled: false)
+                                player.play(tracks: tracks, mode: .listLoop)
                             }
                         } label: {
                             Label("播放全部", systemImage: "play.fill")

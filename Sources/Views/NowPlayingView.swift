@@ -1,4 +1,3 @@
-import Combine
 import SwiftUI
 
 struct NowPlayingView: View {
@@ -10,7 +9,6 @@ struct NowPlayingView: View {
     @State private var showQueueSheet: Bool = false
     @State private var isDraggingSlider: Bool = false
     @State private var sliderValue: Double = 0
-    @State private var vinylAngle: Double = 0
 
     var body: some View {
         GeometryReader { viewport in
@@ -72,11 +70,6 @@ struct NowPlayingView: View {
                 }
             }
             .presentationDetents([.medium, .large])
-        }
-        .onReceive(Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()) { _ in
-            if player.isPlaying && displayMode == 0 {
-                vinylAngle = (vinylAngle + 0.65).truncatingRemainder(dividingBy: 360)
-            }
         }
     }
 
@@ -188,6 +181,13 @@ struct NowPlayingView: View {
                         .font(.caption2.monospaced())
                         .foregroundStyle(.white.opacity(0.7))
                     Spacer()
+                    if player.isBuffering {
+                        Text("音频缓冲中…")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.76))
+                            .accessibilityIdentifier("playbackBufferingStatus")
+                        Spacer()
+                    }
                     Text(DurationFormatter.formatMs(player.durationMs))
                         .font(.caption2.monospaced())
                         .foregroundStyle(.white.opacity(0.7))
@@ -196,21 +196,7 @@ struct NowPlayingView: View {
             .padding(.horizontal, 24)
 
             // Primary Transport Controls
-            HStack(spacing: 28) {
-                Button {
-                    player.toggleShuffle()
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: "shuffle")
-                            .font(.system(size: 18, weight: .semibold))
-                        Text("随机").font(.caption2)
-                    }
-                    .foregroundStyle(player.isShuffle ? BrandTheme.accent : .white.opacity(0.72))
-                }
-                .disabled(!player.canShuffle)
-                .accessibilityLabel("随机播放")
-                .accessibilityValue(player.isShuffle ? "开启" : "关闭")
-
+            HStack(spacing: 20) {
                 Button {
                     if player.currentTrack?.isAudiobook == true {
                         player.skipBy(seconds: -15)
@@ -222,6 +208,7 @@ struct NowPlayingView: View {
                         .font(.system(size: 26))
                         .foregroundStyle(.white)
                 }
+                .accessibilityLabel(player.currentTrack?.isAudiobook == true ? "后退 15 秒" : "上一首")
 
                 Button {
                     player.togglePlayPause()
@@ -231,7 +218,7 @@ struct NowPlayingView: View {
                             .fill(Color.white)
                             .frame(width: 68, height: 68)
                             .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 6)
-                        if player.playState == .loading {
+                        if player.playState == .loading || player.isBuffering {
                             ProgressView().tint(.black)
                         } else {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -241,6 +228,7 @@ struct NowPlayingView: View {
                         }
                     }
                 }
+                .accessibilityLabel(player.isPlaying || player.playState == .loading ? "暂停" : "播放")
 
                 Button {
                     if player.currentTrack?.isAudiobook == true {
@@ -253,14 +241,30 @@ struct NowPlayingView: View {
                         .font(.system(size: 26))
                         .foregroundStyle(.white)
                 }
-
+                .accessibilityLabel(player.currentTrack?.isAudiobook == true ? "快进 30 秒" : "下一首")
+            }
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .trailing) {
                 Button {
-                    player.repeatMode = player.repeatMode.next
+                    player.cyclePlaybackMode()
                 } label: {
-                    Image(systemName: player.repeatMode.symbolName)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.6) : BrandTheme.accent)
+                    VStack(spacing: 4) {
+                        Image(systemName: player.playbackMode.symbolName)
+                            .font(.system(size: 18, weight: .semibold))
+                        Text(player.playbackMode.label)
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(BrandTheme.accent)
+                    .frame(width: 64, height: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("播放模式")
+                .accessibilityValue(player.playbackMode.label)
+                .accessibilityIdentifier("playbackMode")
+                .padding(.trailing, 12)
             }
             .padding(.vertical, 4)
 
@@ -403,7 +407,7 @@ struct NowPlayingView: View {
                     .frame(width: 16, height: 16)
                     .overlay(Circle().stroke(Color.white.opacity(0.4), lineWidth: 1))
             }
-            .rotationEffect(.degrees(vinylAngle))
+            .modifier(VinylRotation(isPlaying: player.isPlaying && !player.isBuffering))
             .padding(.top, 28)
 
             // Articulated Tonearm
@@ -507,5 +511,36 @@ struct NowPlayingView: View {
                 .background(Capsule().fill(Color.white.opacity(0.12)))
             }
         }
+    }
+}
+
+private struct VinylRotation: ViewModifier {
+    let isPlaying: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var restingAngle: Double = 0
+    @State private var startedAt: Date?
+
+    private var isRotating: Bool { isPlaying && !reduceMotion && scenePhase == .active }
+
+    func body(content: Content) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRotating)) { context in
+            content.rotationEffect(.degrees(angle(at: context.date)))
+        }
+        .onChange(of: isRotating, initial: true) { _, rotating in
+            let now = Date()
+            if rotating {
+                startedAt = now
+            } else {
+                restingAngle = angle(at: now)
+                startedAt = nil
+            }
+        }
+    }
+
+    private func angle(at date: Date) -> Double {
+        guard let startedAt else { return restingAngle }
+        let elapsed = max(0, date.timeIntervalSince(startedAt))
+        return (restingAngle + elapsed * 19.5).truncatingRemainder(dividingBy: 360)
     }
 }

@@ -2,32 +2,32 @@ import Foundation
 
 // MARK: - Playback & Policy Enums
 
-enum RepeatMode: String, Codable, CaseIterable {
-    case off
-    case all
-    case one
+enum PlaybackMode {
+    case listLoop
+    case singleLoop
+    case shuffle
 
-    var next: RepeatMode {
+    func next(canShuffle: Bool) -> PlaybackMode {
         switch self {
-        case .off: return .all
-        case .all: return .one
-        case .one: return .off
+        case .listLoop: return .singleLoop
+        case .singleLoop: return canShuffle ? .shuffle : .listLoop
+        case .shuffle: return .listLoop
         }
     }
 
     var symbolName: String {
         switch self {
-        case .off: return "repeat"
-        case .all: return "repeat"
-        case .one: return "repeat.1"
+        case .listLoop: return "repeat"
+        case .singleLoop: return "repeat.1"
+        case .shuffle: return "shuffle"
         }
     }
 
     var label: String {
         switch self {
-        case .off: return "顺序播放"
-        case .all: return "列表循环"
-        case .one: return "单曲循环"
+        case .listLoop: return "列表循环"
+        case .singleLoop: return "单曲循环"
+        case .shuffle: return "随机播放"
         }
     }
 }
@@ -39,10 +39,9 @@ struct ShufflePlaybackOrder {
         indices = [index] + (0..<count).filter { $0 != index }.shuffled()
     }
 
-    mutating func next(after current: Int, wrap: Bool) -> Int? {
+    mutating func next(after current: Int) -> Int? {
         guard let position = indices.firstIndex(of: current) else { return nil }
         if position + 1 < indices.count { return indices[position + 1] }
-        guard wrap else { return nil }
         indices.shuffle()
         if indices.first == current, let nextPosition = indices.indices.dropFirst().randomElement() {
             indices.swapAt(0, nextPosition)
