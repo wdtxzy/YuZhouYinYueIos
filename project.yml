@@ -1,0 +1,71 @@
+name: YuzhouYinyue
+options:
+  bundleIdPrefix: com.iamorange
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+  createIntermediateGroups: true
+
+configFiles:
+  Debug: Config/Version.xcconfig
+  Release: Config/Version.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  YuzhouYinyue:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources
+        excludes:
+          - "**/*.md"
+          - "Resources/Info.plist"
+      - path: Shared
+    dependencies:
+      - target: YuzhouPlaybackWidget
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.iamorange.yuzhouyinyue
+        PRODUCT_NAME: YuzhouYinyue
+        INFOPLIST_FILE: Sources/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        DEVELOPMENT_ASSET_PATHS: ""
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconNight
+        YUZHOU_APP_ENTITLEMENTS: Config/App.entitlements
+        CODE_SIGN_ENTITLEMENTS: $(YUZHOU_APP_ENTITLEMENTS)
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+    scheme:
+      testTargets: []
+      gatherCoverageData: false
+  YuzhouPlaybackWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Widget
+        excludes:
+          - Info.plist
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.iamorange.yuzhouyinyue.widget
+        INFOPLIST_FILE: Widget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: Config/Widget.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) YUZHOU_WIDGET
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
